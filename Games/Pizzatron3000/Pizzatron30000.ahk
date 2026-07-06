@@ -1,6 +1,8 @@
 ; ============================================================
 ; Pizzatron 3000 Bot — NewCP
-; newcp.net @ 1920x1080 Fullscreen
+; Resolution-independent: all positions are % of a calibrated
+; "game window" (see F7 calibration below). Works on any screen
+; size / windowed or fullscreen.
 ; ============================================================
 
 #NoEnv
@@ -25,33 +27,154 @@ global pizzaCount := 0
 global hasOCR := false
 
 ; ============================================================
-; EXACT POSITIONS (from user measurement)
+; GAME WINDOW (calibrated with F7). Defaults to the full primary
+; screen, which reproduces the original 1920x1080-fullscreen setup.
 ; ============================================================
-global saucePizzaX := 340
-global saucePizzaY := 520
-global sauceHotX := 450
-global sauceHotY := 520
+; Defaults = the measured game-picture frame for this user's screen
+; (origin 208,101  size 1497x945). F7 re-calibrates for any other screen.
+global gameLeft := 208
+global gameTop  := 101
+global gameW    := 1497
+global gameH    := 945
 
-global cheeseX := 747
-global cheeseY := 577
-global seaweedX := 1000
-global seaweedY := 577
-global shrimpX := 1200
-global shrimpY := 577
-global squidX := 1400
-global squidY := 577
-global fishX := 1600
-global fishY := 577
+; Fine horizontal trim for the bin/sauce targets (fraction of picture
+; width, subtracted -> shifts them LEFT). Tune live with F10/F11; saved
+; with calibration. The pizza itself is color-scanned so it isn't affected.
+global nudgeXP := 0.0
+global nudgeStep := 0.004
 
-; Conveyor
-global conveyorLeft := 215
-global conveyorRight := 1700
-global scanY := 760   ; TODO: confirm via F6 on top crust rim
+; Calibration capture state (F7 pressed twice: TL then BR)
+global calibStep := 0
+global calTLx := 0, calTLy := 0
 
-; Crust color (~198,134,0)
+; ============================================================
+; POSITIONS AS % OF THE GAME PICTURE
+; Measured on-screen and divided by the picture frame
+; (origin 208,101  size 1497x945). RecomputeCoords() turns these
+; into absolute screen pixels for the current calibration.
+; ============================================================
+; Sauce hover points (your-turn handoff)
+global sauceXP    := 0.09486   ; pizza sauce  (350)
+global sauceHotXP := 0.16166   ; hot sauce    (450)
+global sauceYP    := 0.47513   ; both sauces  (550)
+
+; Topping/ingredient bins (all share one Y row = 580)
+global cheeseXP   := 0.36206   ; 750
+global seaweedXP  := 0.52906   ; 1000
+global shrimpXP   := 0.66266   ; 1200
+global squidXP    := 0.79626   ; 1400
+global fishXP     := 0.92986   ; 1600
+global toppingYP  := 0.50688   ; 580
+
+; Conveyor scan band
+global conveyorLeftP  := 0.00000   ; 208  (leftmost belt X)
+global conveyorRightP := 1.00000   ; 1705 (rightmost belt X)
+global scanYP         := 0.66561   ; 730  (crust rim; lowered a bit to catch pizza sooner)
+global dropYP         := 0.78201   ; 840  (pizza center drop point)
+; Place cheese as soon as the pizza reaches this X (it enters from the right
+; and moves left). Bigger = earlier/faster; too big = pizza not fully on belt.
+global cheeseTriggerXP := 0.85000  ; ~1480
+
+; "Pizza done" tick indicator pixel
+global doneTickXP := 0.73347   ; 1306
+global doneTickYP := 0.21905   ; 308
+
+; Spread zig-zag half-extents (as fractions of picture W/H)
+global spreadDXP := 0.03674    ; ~55px wide
+global spreadDYP := 0.04233    ; ~40px tall
+
+; Recipe OCR rectangle. Covers the ingredient list (all 4 rows + sauce
+; line) and stays left of the stats column so OCR doesn't read the numbers.
+global ocrLP := 0.70875   ; 1269
+global ocrTP := 0.09418   ; 190
+global ocrRP := 0.79200   ; ~1399 (pulled left of the MISTAKES/COINS stats column)
+global ocrBP := 0.35556   ; 437
+
+; ============================================================
+; ABSOLUTE COORDS (filled by RecomputeCoords)
+; ============================================================
+global saucePizzaX, saucePizzaY, sauceHotX, sauceHotY
+global cheeseX, cheeseY, seaweedX, seaweedY, shrimpX, shrimpY
+global squidX, squidY, fishX, fishY
+global conveyorLeft, conveyorRight, scanY, dropY, cheeseTriggerX
+global doneTickX, doneTickY, spreadDX, spreadDY
+
+; Crust color (~198,134,0) — color is resolution-independent
 global crustColor := 0xC68600
 global crustTol := 6
 
+; ============================================================
+; RECOMPUTE ALL ABSOLUTE COORDS FROM % + CURRENT WINDOW
+; ============================================================
+RecomputeCoords() {
+    global
+    ; All positions = picture origin + fraction * picture size.
+    ; Fine horizontal trim (subtract -> shift left), in px of picture width.
+    nx := Round(nudgeXP * gameW)
+
+    saucePizzaX := Round(gameLeft + sauceXP    * gameW) - nx
+    sauceHotX   := Round(gameLeft + sauceHotXP * gameW) - nx
+    cheeseX     := Round(gameLeft + cheeseXP   * gameW) - nx
+    seaweedX    := Round(gameLeft + seaweedXP  * gameW) - nx
+    shrimpX     := Round(gameLeft + shrimpXP   * gameW) - nx
+    squidX      := Round(gameLeft + squidXP    * gameW) - nx
+    fishX       := Round(gameLeft + fishXP     * gameW) - nx
+
+    saucePizzaY := Round(gameTop + sauceYP   * gameH)
+    sauceHotY   := Round(gameTop + sauceYP   * gameH)
+    cheeseY     := Round(gameTop + toppingYP * gameH)
+    seaweedY := cheeseY
+    shrimpY  := cheeseY
+    squidY   := cheeseY
+    fishY    := cheeseY
+
+    conveyorLeft  := Round(gameLeft + conveyorLeftP  * gameW)
+    conveyorRight := Round(gameLeft + conveyorRightP * gameW)
+    scanY         := Round(gameTop + scanYP * gameH)
+    dropY         := Round(gameTop + dropYP * gameH)
+    cheeseTriggerX := Round(gameLeft + cheeseTriggerXP * gameW)
+
+    doneTickX := Round(gameLeft + doneTickXP * gameW)
+    doneTickY := Round(gameTop  + doneTickYP * gameH)
+
+    spreadDX := Round(spreadDXP * gameW)
+    spreadDY := Round(spreadDYP * gameH)
+}
+
+; ============================================================
+; CALIBRATION PERSISTENCE (INI beside the script)
+; ============================================================
+CalibFile() {
+    return A_ScriptDir . "\pizzatron_calibration.ini"
+}
+
+SaveCalibration() {
+    global gameLeft, gameTop, gameW, gameH, nudgeXP
+    f := CalibFile()
+    IniWrite, %gameLeft%, %f%, Picture, Left
+    IniWrite, %gameTop%,  %f%, Picture, Top
+    IniWrite, %gameW%,    %f%, Picture, Width
+    IniWrite, %gameH%,    %f%, Picture, Height
+    IniWrite, %nudgeXP%,  %f%, Picture, NudgeX
+}
+
+LoadCalibration() {
+    global gameLeft, gameTop, gameW, gameH, nudgeXP
+    f := CalibFile()
+    if (!FileExist(f))
+        return false
+    ; Only treat as calibrated if a Picture section was actually saved
+    ; (ignores stale Window/Xcal sections from older versions).
+    IniRead, testL, %f%, Picture, Left, __NONE__
+    if (testL = "__NONE__")
+        return false
+    IniRead, gameLeft, %f%, Picture, Left,   %gameLeft%
+    IniRead, gameTop,  %f%, Picture, Top,    %gameTop%
+    IniRead, gameW,    %f%, Picture, Width,  %gameW%
+    IniRead, gameH,    %f%, Picture, Height, %gameH%
+    IniRead, nudgeXP,  %f%, Picture, NudgeX, %nudgeXP%
+    return true
+}
 
 ; ============================================================
 ; CHECK FOR CAPTURE2TEXT (shared at Club Penguin root)
@@ -60,6 +183,10 @@ ocrPath := A_ScriptDir . "\..\..\Capture2Text\Capture2Text_CLI.exe"
 if FileExist(ocrPath) {
     hasOCR := true
 }
+
+; Load saved window (if any), then compute all coords
+hadCalib := LoadCalibration()
+RecomputeCoords()
 
 ; ============================================================
 ; BUILD GUI
@@ -74,42 +201,55 @@ Gui, Add, Text, x10 y10 w380, PIZZATRON 3000 BOT
 Gui, Font, s9 cBBBBBB
 Gui, Add, Text, x10 y40 w380,
 (
-    F1 = Start/Stop Auto-Loop
-    F2 = Process One Pizza
-    F4 = Toggle Normal/Candy Mode
-    F6 = Debug Pixel Under Cursor
-    F9 = Pause/Resume
-    F12 = EMERGENCY STOP
+    F1 = Start / Stop Auto-Loop
+    F2 = Process One Pizza       F3 = OCR Debug
+    F4 = Normal / Candy Mode     F6 = Pixel Debug
+    F7 = Calibrate Picture  (art corners, inside blue)
+    F9 = Pause    F10/F11 = Nudge X    F12 = STOP
 )
 
 Gui, Font, s1
-Gui, Add, Text, x10 y140 w380 h1 +0x10
+Gui, Add, Text, x10 y132 w380 h1 +0x10
 
 Gui, Font, s10 c00FF88 Bold
-Gui, Add, Text, x10 y150 w380 vStatusText, STATUS: Idle
+Gui, Add, Text, x10 y142 w380 vStatusText, STATUS: Idle
 
 Gui, Font, s10 cFFCC00
-Gui, Add, Text, x10 y170 w380 vModeText, MODE: Normal
+Gui, Add, Text, x10 y162 w380 vModeText, MODE: Normal
 
 Gui, Font, s10 cFF8844
-Gui, Add, Text, x10 y190 w380 vLoopText, AUTO-LOOP: OFF
+Gui, Add, Text, x10 y182 w380 vLoopText, AUTO-LOOP: OFF
+
+Gui, Font, s9 c88CCFF
+Gui, Add, Text, x10 y202 w380 vCalibText, PICTURE: (uncalibrated)
+
+Gui, Font, s9 cCC99FF
+Gui, Add, Text, x10 y220 w380 vNudgeText, X-NUDGE: 0px
 
 Gui, Font, s1
-Gui, Add, Text, x10 y210 w380 h1 +0x10
+Gui, Add, Text, x10 y240 w380 h1 +0x10
 
 Gui, Font, s9 cCCCCCC
-Gui, Add, Text, x10 y220 w380, DEBUG LOG:
+Gui, Add, Text, x10 y250 w380, DEBUG LOG:
 Gui, Font, s8 cAAFFAA, Consolas
-Gui, Add, Edit, x10 y240 w380 h280 vDebugLog ReadOnly Multi -E0x200 +Background0D0D1A cAAFFAA,
+Gui, Add, Edit, x10 y268 w380 h260 vDebugLog ReadOnly Multi -E0x200 +Background0D0D1A cAAFFAA,
 
-Gui, Show, w400 h530 x10 y10, Pizzatron Bot
+Gui, Show, w400 h540 x10 y10, Pizzatron Bot
 
+UpdateCalib()
+UpdateNudge()
 LogMsg("Bot loaded.")
 if (hasOCR)
     LogMsg("Capture2Text: FOUND")
 else
     LogMsg("Capture2Text: NOT FOUND (sauce+cheese only)")
-LogMsg("F1=auto-loop, F2=one pizza, F12=stop")
+LogMsg("Display scale: " . GetDpiScale() . "x  (screen " . A_ScreenWidth . "x" . A_ScreenHeight . ")")
+if (hadCalib)
+    LogMsg("Loaded saved picture calibration.")
+else
+    LogMsg("Using default picture frame (this screen). F7 to re-calibrate.")
+LogMsg("Setup: F7 = picture corners (top-left, then bottom-right, inside blue).")
+LogMsg("F1=auto-loop  F2=one pizza  F12=stop")
 return
 
 GuiClose:
@@ -153,8 +293,8 @@ MouseMove, cheeseX, cheeseY, 0
 Sleep, 16
 Click, Down
 Sleep, 16
-MouseMove, conveyorLeft, 830, 0
-while (!ScanPizzaCenter(px, py) || px > cheeseX) {
+MouseMove, conveyorLeft, dropY, 0
+while (!ScanPizzaCenter(px, py) || px > cheeseTriggerX) {
     Sleep, 16
 }
 pizzaCount++
@@ -171,11 +311,81 @@ UpdateMode()
 LogMsg("Mode: " . gameMode)
 return
 
+; ------------------------------------------------------------
+; F3 = OCR debug. Open a recipe first, then press F3. Logs what the
+; normal recipe box reads AND what a wide fallback region reads, so we
+; can see whether OCR works at all and where the text actually is.
+; ------------------------------------------------------------
+F3::
+LogMsg("--- OCR DEBUG ---")
+ReadRecipe()   ; logs the normal box + result
+sc := GetDpiScale()
+wl := Round((gameLeft + 0.60 * gameW) * sc)
+wt := Round((gameTop  + 0.02 * gameH) * sc)
+wr := Round((gameLeft + 0.98 * gameW) * sc)
+wb := Round((gameTop  + 0.45 * gameH) * sc)
+wide := Trim(DoOcr(wl, wt, wr, wb))
+StringUpper, wide, wide
+LogMsg("  WIDE[" . wl . "," . wt . " " . wr . "," . wb . "]: """ . wide . """")
+return
+
 F6::
 MouseGetPos, dbgX, dbgY
 PixelGetColor, dbgCol, dbgX, dbgY, RGB
 dbgHex := Format("0x{:06X}", dbgCol)
 LogMsg("PIXEL: X=" . dbgX . " Y=" . dbgY . " " . dbgHex)
+return
+
+; ------------------------------------------------------------
+; F7 = Calibrate game picture. Press once with the mouse at the
+; TOP-LEFT corner of the game art (inside the blue border), then
+; again at the BOTTOM-RIGHT corner.
+; ------------------------------------------------------------
+F7::
+MouseGetPos, mx, my
+if (calibStep = 0) {
+    calTLx := mx
+    calTLy := my
+    calibStep := 1
+    UpdateStatus("Calib: TL set", "FFCC00")
+    LogMsg("Calibrate: picture top-left = " . mx . "," . my)
+    LogMsg("  Now move to the BOTTOM-RIGHT corner and press F7 again.")
+} else {
+    calibStep := 0
+    if (mx <= calTLx || my <= calTLy) {
+        UpdateStatus("Calib FAILED", "FF4444")
+        LogMsg("Calibrate ERROR: bottom-right must be below & right of top-left. Try again from F7.")
+        return
+    }
+    gameLeft := calTLx
+    gameTop  := calTLy
+    gameW    := mx - calTLx
+    gameH    := my - calTLy
+    RecomputeCoords()
+    SaveCalibration()
+    UpdateCalib()
+    UpdateStatus("Calibrated!", "00FF88")
+    LogMsg("Calibrated: origin " . gameLeft . "," . gameTop . "  size " . gameW . "x" . gameH . " (saved).")
+}
+return
+
+; ------------------------------------------------------------
+; F10 / F11 = nudge bin & sauce targets LEFT / RIGHT
+; ------------------------------------------------------------
+F10::
+nudgeXP += nudgeStep
+RecomputeCoords()
+SaveCalibration()
+UpdateNudge()
+LogMsg("Nudge LEFT -> " . Round(nudgeXP * gameW) . "px")
+return
+
+F11::
+nudgeXP -= nudgeStep
+RecomputeCoords()
+SaveCalibration()
+UpdateNudge()
+LogMsg("Nudge RIGHT -> " . Round(nudgeXP * gameW) . "px")
 return
 
 F9::
@@ -238,10 +448,11 @@ MouseMove, cheeseX, cheeseY, 0
 Sleep, 16
 Click, Down
 Sleep, 16
-MouseMove, conveyorLeft, 830, 0
+MouseMove, conveyorLeft, dropY, 0
 UpdateStatus("WAITING...", "FFCC00")
-; Wait for pizza to appear (must be left of cheese bin)
-while (!ScanPizzaCenter(nx, ny) || nx > cheeseX) {
+; Wait for the pizza to be fully on the belt (reaches the trigger X),
+; then drop cheese immediately — no need to let it crawl to the bin.
+while (!ScanPizzaCenter(nx, ny) || nx > cheeseTriggerX) {
     Sleep, 16
     if (!autoLoop) {
         Click, Up
@@ -263,11 +474,12 @@ if (autoLoop)
 return
 
 ; ============================================================
-; WAIT FOR DONE TICK — polls 1311,302 for yellow every frame
+; WAIT FOR DONE TICK — polls the tick indicator for yellow
 ; ============================================================
 WaitForDoneTick() {
+    global doneTickX, doneTickY
     Loop {
-        PixelGetColor, col, 1311, 302, RGB
+        PixelGetColor, col, doneTickX, doneTickY, RGB
         r := (col >> 16) & 0xFF
         g := (col >> 8) & 0xFF
         b := col & 0xFF
@@ -279,10 +491,10 @@ WaitForDoneTick() {
 
 ; ============================================================
 ; SCAN PIZZA CENTER
-; Scans at Y=465 (top crust rim — never covered by toppings)
+; Scans across the top crust rim (never covered by toppings)
 ; ============================================================
 ScanPizzaCenter(ByRef cX, ByRef cY) {
-    global conveyorLeft, conveyorRight, scanY, crustColor, crustTol
+    global conveyorLeft, conveyorRight, scanY, dropY, crustColor, crustTol
 
     PixelSearch, leftX, dummy
         , conveyorLeft, scanY
@@ -299,7 +511,7 @@ ScanPizzaCenter(ByRef cX, ByRef cY) {
         rightX := leftX + 200
 
     cX := (leftX + rightX) // 2
-    cY := 830
+    cY := dropY
     return true
 }
 
@@ -307,19 +519,19 @@ ScanPizzaCenter(ByRef cX, ByRef cY) {
 ; SPREAD FROM HELD — already holding click down, spread on pizza
 ; ============================================================
 SpreadFromHeld(cX, cY) {
-    global lastPizzaX, lastPizzaY
+    global lastPizzaX, lastPizzaY, spreadDX, spreadDY
     lastPizzaX := cX
     lastPizzaY := cY
     ; Already holding click down with cheese, move to pizza and spread
     MouseMove, cX, cY, 0
     Sleep, 10
-    MouseMove, cX - 55, cY - 35, 0
+    MouseMove, cX - spreadDX, cY - spreadDY, 0
     Sleep, 8
-    MouseMove, cX + 55, cY - 35, 0
+    MouseMove, cX + spreadDX, cY - spreadDY, 0
     Sleep, 8
-    MouseMove, cX - 55, cY + 35, 0
+    MouseMove, cX - spreadDX, cY + spreadDY, 0
     Sleep, 8
-    MouseMove, cX + 55, cY + 35, 0
+    MouseMove, cX + spreadDX, cY + spreadDY, 0
     Sleep, 8
     MouseMove, cX, cY, 0
     Sleep, 8
@@ -335,6 +547,49 @@ DoToppingsAndSauce() {
 
     recipe := ReadRecipe()
 
+    ; The recipe rows are positional and fixed:
+    ;   line 1 = cheese / sprinkles (already applied, don't need to read it)
+    ;   line 2 = the sauce          (ALWAYS — this is what disambiguates
+    ;                                "CHOCOLATE SAUCE" from "CHOCOLATE CHIPS")
+    ;   line 3+ = the toppings
+    ; Parsing by position beats word-matching, which broke when OCR dropped
+    ; the word "SAUCE". Fall back to the whole text if we didn't get lines.
+    lines := SplitRecipeLines(recipe)
+    nLines := lines.MaxIndex()
+    if (nLines = "")
+        nLines := 0
+
+    ; Anchor on the cheese/sprinkles row rather than assuming it is row 1 —
+    ; OCR sometimes emits a stray row above it. The sauce is the row right
+    ; after the anchor; toppings are the rows after that.
+    anchorIdx := 0
+    Loop, %nLines% {
+        if (IsCheeseLine(lines[A_Index])) {
+            anchorIdx := A_Index
+            break
+        }
+    }
+    if (anchorIdx > 0) {
+        sauceLine := (anchorIdx + 1 <= nLines) ? lines[anchorIdx + 1] : ""
+        toppingText := ""
+        Loop, %nLines% {
+            if (A_Index >= anchorIdx + 2)
+                toppingText .= lines[A_Index] . " "
+        }
+    } else {
+        ; No anchor recognised — assume row 2 = sauce, rows 3+ = toppings.
+        ; Only rows 3+ become toppings; if there aren't any, there are no
+        ; toppings (never fold the sauce row in — it would false-count chips).
+        sauceLine := (nLines >= 2) ? lines[2] : recipe
+        toppingText := ""
+        if (nLines >= 3) {
+            Loop, %nLines% {
+                if (A_Index >= 3)
+                    toppingText .= lines[A_Index] . " "
+            }
+        }
+    }
+
     ; Re-scan pizza position after OCR (pizza has moved during OCR delay)
     if (ScanPizzaCenter(freshX, freshY)) {
         lastPizzaX := freshX
@@ -343,9 +598,9 @@ DoToppingsAndSauce() {
 
     if (gameMode = "candy") {
         ; === CANDY MODE ===
-        if (recipe != "") {
+        if (toppingText != "") {
             ; Liquorice = seaweed position
-            liqCount := GetToppingCount(recipe, "LIQUO")
+            liqCount := GetToppingCount(toppingText, "LIQUO")
             if (liqCount > 0) {
                 LogMsg("  Liquorice x" . liqCount)
                 Loop, %liqCount% {
@@ -353,8 +608,9 @@ DoToppingsAndSauce() {
                 }
             }
 
-            ; Chocolate Chips = shrimp position
-            chipCount := GetCandyChipCount(recipe)
+            ; Chocolate Chips = shrimp position (sauce line excluded, so any
+            ; CHOCOLATE here is genuinely chips, never the chocolate sauce)
+            chipCount := GetCandyChipCount(toppingText)
             if (chipCount > 0) {
                 LogMsg("  Choc Chips x" . chipCount)
                 Loop, %chipCount% {
@@ -363,7 +619,7 @@ DoToppingsAndSauce() {
             }
 
             ; Marshmallows = squid position
-            melloCount := GetToppingCount(recipe, "MARSHM")
+            melloCount := GetToppingCount(toppingText, "MARSHM")
             if (melloCount > 0) {
                 LogMsg("  Marshmallow x" . melloCount)
                 Loop, %melloCount% {
@@ -372,9 +628,9 @@ DoToppingsAndSauce() {
             }
 
             ; Jelly Beans = fish position
-            jellyCount := GetToppingCount(recipe, "JELL")
+            jellyCount := GetToppingCount(toppingText, "JELL")
             if (jellyCount = 0)
-                jellyCount := GetToppingCount(recipe, "BEAN")
+                jellyCount := GetToppingCount(toppingText, "BEAN")
             if (jellyCount > 0) {
                 LogMsg("  Jelly Beans x" . jellyCount)
                 Loop, %jellyCount% {
@@ -383,8 +639,8 @@ DoToppingsAndSauce() {
             }
         }
 
-        ; Sauce: Pink Icing = hot sauce pos, Chocolate Sauce = pizza sauce pos
-        if InStr(recipe, "PINK") || InStr(recipe, "ICING") {
+        ; Sauce (line 2): Pink Icing = hot pos, Chocolate Sauce = pizza pos
+        if InStr(sauceLine, "PINK") || InStr(sauceLine, "ICING") {
             LogMsg("  -> PINK ICING (your turn)")
             MouseMove, sauceHotX, sauceHotY, 0
         } else {
@@ -394,11 +650,11 @@ DoToppingsAndSauce() {
 
     } else {
         ; === NORMAL MODE ===
-        if (recipe != "") {
-            seaweedCount := GetToppingCount(recipe, "SEAWEED")
-            shrimpCount := GetToppingCount(recipe, "SHRIMP")
-            squidCount := GetToppingCount(recipe, "SQUID")
-            fishCount := GetToppingCount(recipe, "FISH")
+        if (toppingText != "") {
+            seaweedCount := GetToppingCount(toppingText, "SEAWEED")
+            shrimpCount := GetToppingCount(toppingText, "SHRIMP")
+            squidCount := GetToppingCount(toppingText, "SQUID")
+            fishCount := GetToppingCount(toppingText, "FISH")
 
             if (seaweedCount > 0) {
                 LogMsg("  Seaweed x" . seaweedCount)
@@ -426,8 +682,8 @@ DoToppingsAndSauce() {
             }
         }
 
-        ; Sauce handoff
-        if InStr(recipe, "HOT") {
+        ; Sauce handoff (line 2) — HOT SAUCE vs PIZZA SAUCE, OCR-tolerant.
+        if IsHotSauce(sauceLine) {
             LogMsg("  -> HOT SAUCE (your turn)")
             MouseMove, sauceHotX, sauceHotY, 0
         } else {
@@ -435,6 +691,30 @@ DoToppingsAndSauce() {
             MouseMove, saucePizzaX, saucePizzaY, 0
         }
     }
+}
+
+; ============================================================
+; IS HOT SAUCE — distinguishes "HOT SAUCE" from "PIZZA SAUCE" on the
+; recipe, tolerant of OCR confusions (O->0/Q/D, T->7/I/1). Kept tight
+; so it won't fire on unrelated words.
+; ============================================================
+IsHotSauce(recipe) {
+    for i, pat in ["HOT", "H0T", "HQT", "HDT", "HOI", "HO7", "H07", "HO1", "H0I", "HOL"]
+        if InStr(recipe, pat)
+            return true
+    return false
+}
+
+; ============================================================
+; IS CHEESE LINE — the first recipe row (cheese in normal mode,
+; sprinkles in candy mode), OCR-tolerant. Used as the anchor to
+; locate the sauce row (the row right after it).
+; ============================================================
+IsCheeseLine(ln) {
+    for i, pat in ["SPRINKLE", "SPRINKL", "PRINKLE", "SPR1NKL", "CHEESE", "CHEES", "HEESE", "CHEE5E"]
+        if InStr(ln, pat)
+            return true
+    return false
 }
 
 ; ============================================================
@@ -546,19 +826,20 @@ LetterToDigit(tok) {
 ; SPREAD ON PIZZA — cheese etc, quick zigzag
 ; ============================================================
 SpreadOnPizza(srcX, srcY, cX, cY) {
+    global spreadDX, spreadDY
     MouseMove, srcX, srcY, 0
     Sleep, 25
     Click, Down
     Sleep, 25
     MouseMove, cX, cY, 0
     Sleep, 10
-    MouseMove, cX - 55, cY - 35, 0
+    MouseMove, cX - spreadDX, cY - spreadDY, 0
     Sleep, 8
-    MouseMove, cX + 55, cY - 35, 0
+    MouseMove, cX + spreadDX, cY - spreadDY, 0
     Sleep, 8
-    MouseMove, cX - 55, cY + 35, 0
+    MouseMove, cX - spreadDX, cY + spreadDY, 0
     Sleep, 8
-    MouseMove, cX + 55, cY + 35, 0
+    MouseMove, cX + spreadDX, cY + spreadDY, 0
     Sleep, 8
     MouseMove, cX, cY, 0
     Sleep, 8
@@ -568,29 +849,16 @@ SpreadOnPizza(srcX, srcY, cX, cY) {
 
 ; ============================================================
 ; GET CANDY CHIP COUNT — counts "N CHOCOLATE CHIPS".
-; Candy mode has two chocolate items: "CHOCOLATE SAUCE" (the sauce)
-; and "CHOCOLATE CHIPS" (a topping). They're told apart by the word
-; AFTER "CHOCOLATE": sauce starts with S, chips don't. This survives
-; OCR clipping the topping word (e.g. "CHIPS" -> "CL"/"CH").
+; The sauce row is excluded before this is called (parsing is by line
+; position), so any chocolate-like word here is genuinely CHIPS. We match
+; the "CHOCO" stem with OCR confusions (H<->N, O<->0/U, C<->G), e.g. the
+; real read "5 CNOCOUM" for "5 CHOCOLATE CHIPS".
 ; ============================================================
 GetCandyChipCount(recipe) {
-    p := 1
-    while (p := InStr(recipe, "CHOCO", false, p)) {
-        ; Find the next word after "CHOCOLATE"
-        sp := InStr(recipe, " ", false, p)
-        if (sp = 0)
-            return 0   ; chocolate at very end, nothing after -> treat as sauce/none
-        q := sp
-        while (SubStr(recipe, q, 1) = " ")
-            q++
-        nextCh := SubStr(recipe, q, 1)
-        if (nextCh = "S") {
-            ; "CHOCOLATE SAUCE" -> the sauce, not chips. Keep looking.
-            p := q
-            continue
-        }
-        ; Anything else after CHOCOLATE -> chocolate chips
-        return ExtractCountBefore(recipe, p)
+    for i, pat in ["CHOCO", "CNOCO", "CH0CO", "CHOGO", "CHOCU", "CNOCU", "GHOCO", "CHOC", "CNOC"] {
+        p := InStr(recipe, pat)
+        if (p > 0)
+            return ExtractCountBefore(recipe, p)
     }
     return 0
 }
@@ -599,7 +867,7 @@ GetCandyChipCount(recipe) {
 ; DRAG TOPPING — fast pick-and-drop onto pizza center
 ; Uses last known position as fallback if scan fails
 ; ============================================================
-global lastPizzaX := 0, lastPizzaY := 830
+global lastPizzaX := 0, lastPizzaY := 0
 
 DragTopping(srcX, srcY) {
     global lastPizzaX, lastPizzaY
@@ -626,36 +894,101 @@ DragTopping(srcX, srcY) {
 }
 
 ; ============================================================
+; SPLIT RECIPE LINES — trimmed, non-empty recipe rows in order.
+; ============================================================
+SplitRecipeLines(recipe) {
+    out := []
+    for i, ln in StrSplit(recipe, "`n") {
+        t := Trim(ln)
+        ; Keep only rows that contain a real word (>=2 consecutive letters).
+        ; This drops OCR noise like a stray "7" on its own line, which would
+        ; otherwise shift the row positions.
+        if (t != "" && RegExMatch(t, "[A-Za-z]{2,}"))
+            out.Push(t)
+    }
+    return out
+}
+
+; ============================================================
 ; READ RECIPE via Capture2Text OCR
 ; ============================================================
 ReadRecipe() {
-    global hasOCR
+    global hasOCR, gameLeft, gameTop, gameW, gameH
+    global ocrLP, ocrTP, ocrRP, ocrBP
 
     if (!hasOCR)
         return ""
 
-    ocrL := 1240
-    ocrT := 195
-    ; Keep the right edge clear of the stats column (PIZZAS MADE / MISTAKES /
-    ; COINS). Reaching into it makes Tesseract read across two columns and
-    ; garbles the recipe rows. Long names like "CHOCOLATE CHIPS" still clip
-    ; here, but GetCandyChipCount tolerates that clipping by design.
-    ocrR := 1430
-    ocrB := 400
+    ; Recipe box in AHK (logical) pixels. Keep the right edge clear of the
+    ; stats column (PIZZAS MADE / MISTAKES / COINS) and cover all ingredient
+    ; rows + the sauce line.
+    Lx := gameLeft + ocrLP * gameW
+    Ty := gameTop  + ocrTP * gameH
+    Rx := gameLeft + ocrRP * gameW
+    By := gameTop  + ocrBP * gameH
 
+    ; Capture2Text captures PHYSICAL screen pixels. When Windows display
+    ; scaling is >100%, AHK's logical coords must be scaled up to match —
+    ; otherwise the capture lands in the wrong spot and comes back blank.
+    sc := GetDpiScale()
+    ocrL := Round(Lx * sc)
+    ocrT := Round(Ty * sc)
+    ocrR := Round(Rx * sc)
+    ocrB := Round(By * sc)
+
+    result := DoOcr(ocrL, ocrT, ocrR, ocrB)
+    if (result = "") {
+        Sleep, 120
+        result := DoOcr(ocrL, ocrT, ocrR, ocrB)   ; one retry on blank
+    }
+
+    ; Normalise line endings and case, scrub stats labels, and collapse runs
+    ; of spaces/tabs — but KEEP newlines, because the recipe's line order is
+    ; meaningful (line 1 cheese, line 2 sauce, lines 3+ toppings).
+    result := StrReplace(result, "`r`n", "`n")
+    result := StrReplace(result, "`r", "`n")
+    StringUpper, result, result
+    result := RegExReplace(result, "MISTAKES|COINS|COWS|PIZZAS|MADE|LEFT", " ")
+    result := RegExReplace(result, "[ \t]+", " ")
+
+    ; Log the line structure so we can see how the rows were split.
+    dbg := ""
+    for i, ln in SplitRecipeLines(result)
+        dbg .= (i > 1 ? " | " : "") . ln
+    LogMsg("  OCR[" . ocrL . "," . ocrT . " " . ocrR . "," . ocrB . "]: " . dbg)
+    return result
+}
+
+; Run Capture2Text on a physical-pixel rect, return the recognized text.
+; --scale-factor upscales the capture before OCR: the CLI (unlike the GUI)
+; does NOT auto-scale, so small in-game text reads as blank without this.
+; -b keeps line breaks (the CLI strips them by default) so the recipe's row
+; structure survives — line 1 cheese, line 2 sauce, lines 3+ toppings.
+DoOcr(l, t, r, b) {
     oldClip := clipboard
     clipboard := ""
     ocrExe := A_ScriptDir . "\..\..\Capture2Text\Capture2Text_CLI.exe"
-    cmd := """" . ocrExe . """ --screen-rect """ . ocrL . " " . ocrT . " " . ocrR . " " . ocrB . """ --clipboard --output-format ""${capture}"""
+    cmd := """" . ocrExe . """ --screen-rect """ . l . " " . t . " " . r . " " . b . """ -b --scale-factor 4 --clipboard --output-format ""${capture}"""
     RunWait, %cmd%, , Hide
-    Sleep, 200
-    result := clipboard
+    Sleep, 150
+    res := clipboard
     clipboard := oldClip
+    return res
+}
 
-    result := Trim(result)
-    StringUpper, result, result
-    LogMsg("  OCR: """ . result . """")
-    return result
+; Windows display scale factor (physical width / logical width). Returns 1.0
+; at 100% scaling. Uses EnumDisplaySettings, which reports real pixels even
+; from a DPI-unaware process like this one.
+GetDpiScale() {
+    VarSetCapacity(dm, 156, 0)
+    NumPut(156, dm, 36, "UShort")   ; dmSize
+    if !DllCall("EnumDisplaySettingsA", "ptr", 0, "uint", 0xFFFFFFFF, "ptr", &dm)
+        return 1.0
+    physW := NumGet(dm, 108, "uint")
+    if (physW < 1)
+        return 1.0
+    sc := physW / A_ScreenWidth
+    return (sc < 1.0) ? 1.0 : sc
 }
 
 
@@ -681,6 +1014,22 @@ UpdateLoop(state) {
     Gui, Font, s10 c%col%
     GuiControl, Font, LoopText
     GuiControl, , LoopText, AUTO-LOOP: %state%
+}
+
+UpdateCalib() {
+    global gameLeft, gameTop, gameW, gameH
+    Gui, Font, s9 c88CCFF
+    GuiControl, Font, CalibText
+    GuiControl, , CalibText, PICTURE: %gameLeft%`,%gameTop%  %gameW%x%gameH%
+}
+
+UpdateNudge() {
+    global nudgeXP, gameW
+    px := Round(nudgeXP * gameW)
+    dir := (px > 0) ? " (left)" : (px < 0) ? " (right)" : ""
+    Gui, Font, s9 cCC99FF
+    GuiControl, Font, NudgeText
+    GuiControl, , NudgeText, X-NUDGE: %px%px%dir%
 }
 
 LogMsg(msg) {
